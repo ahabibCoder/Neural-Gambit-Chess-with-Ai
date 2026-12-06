@@ -1,0 +1,28 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Environment variables & secrets
+.env
+.env.*
+*.env
+
+# Runtime-generated local user data & exports
+ai_memory.json
+ai_memory.json.tmp
+chess_analytics.xlsx
+chess_analytics.xlsx.tmp
+*.pgn
+
+# IDE / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
