@@ -9,7 +9,7 @@
 
 *A dedicated local Neural Chess AI powered by a custom `784 → 64 → 32 → 1` neural brain, MasterAI Alpha-Beta Search with Static Exchange Evaluation, live AI emotions/rage, Ludo-King-style floating reactions, and automatic XLSX match analytics.*
 
-![Gameplay Preview](assets/chess_gameplay.gif)
+![Neural Gambit Gameplay Preview](assets/neural_gambit_preview.gif)
 
 </div>
 
