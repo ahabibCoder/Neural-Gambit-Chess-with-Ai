@@ -52,6 +52,11 @@ Board State (8x8)
 - **Endgame Mop-Up**: Drives losing kings to the edge and brings the winning king closer for decisive checkmates.
 - **Opponent Profiling (`PlayerProfiler`)**: Tracks player aggression and tactical patterns to predict human moves during background pondering.
 
+### Live Neural Brain Visualizer (`main.py` & `neural_brain.py`)
+- **Real-Time Neuron Graph (`IN → H1 → H2 → OUT`)**: Watch live Layer-1 & Layer-2 neuron activations and weighted synaptic firing pulse across the network as the AI evaluates the board.
+- **Live Search Telemetry & Board Scanning Arrow**: Displays live depth, node count, nodes/sec (NPS), neural residual, Principal Variation (`AI THOUGHT LINE (PV)`), top 4 candidate evaluation bars, and a subtle cyan scanning arrow on the board while thinking.
+- **Toggle Anytime**: Press **`N`** to show or hide the Live Neural Brain panel.
+
 ### Ludo-King-Style Floating Emojis, Commentary & AI Rage (`main.py`)
 - **Floating Bottom-to-Top Reactions**: Smoothly animated, glowing commentary & emoji cards float upward from the bottom of the board and fade out at the top.
 - **Smart-Move Commentary**: When AI delivers check, spots a trap, predicts your move, or wins material, it drops contextual commentary and emojis (`🧠`, `🔥`, `⚡`, `👑`, `💀`).
@@ -98,6 +103,7 @@ python main.py
 | **Right Click** | Highlight square |
 | **Right Drag** | Draw tactical arrow |
 | **`1` – `6`** | Send floating emoji reaction |
+| **`N`** | Toggle Live Neural Brain visualizer panel |
 | **`Z`** | Undo last move |
 | **`H`** | Show AI best-move hint |
 | **`F`** | Flip board |

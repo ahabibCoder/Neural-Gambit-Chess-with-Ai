@@ -24,9 +24,9 @@ MIN_HEIGHT = 600
 MAX_FPS = 60
 
 # Dynamic layout globals (updated on startup & resize via updateLayout)
-WIDTH = 1040
+WIDTH = 1260
 HEIGHT = 700
-BOX_SIZE = 74
+BOX_SIZE = 73
 BOARD_SIZE = BOX_SIZE * DIMENSION
 COURT_PAD = 24
 COURT_SIZE = BOARD_SIZE + COURT_PAD * 2
@@ -39,6 +39,9 @@ BOARD_Y = COURT_Y + COURT_PAD
 EVAL_X = 20
 SIDEBAR_X = 740
 SIDEBAR_W = 284
+NEURAL_PANEL_X = 1038
+NEURAL_PANEL_W = 244
+SHOW_NEURAL_PANEL = True
 
 BG_DARK = p.Color("#11161E")
 CARD_BG = p.Color("#1A222E")
@@ -191,21 +194,26 @@ def rescaleImages(box_size):
 
 
 def updateLayout(win_w, win_h):
-    """Recomputes all board, eval-bar, and sidebar coordinates for any window size."""
+    """Recomputes all board, eval-bar, sidebar, and neural-panel coordinates for any window size."""
     global WIDTH, HEIGHT, BOX_SIZE, BOARD_SIZE, COURT_PAD, COURT_SIZE
-    global EVAL_BAR_W, MARGIN_Y, COURT_X, COURT_Y, BOARD_X, BOARD_Y, EVAL_X, SIDEBAR_X, SIDEBAR_W
+    global EVAL_BAR_W, MARGIN_Y, COURT_X, COURT_Y, BOARD_X, BOARD_Y, EVAL_X
+    global SIDEBAR_X, SIDEBAR_W, NEURAL_PANEL_X, NEURAL_PANEL_W
 
     WIDTH = max(MIN_WIDTH, int(win_w))
     HEIGHT = max(MIN_HEIGHT, int(win_h))
 
-    SIDEBAR_W = max(276, min(356, int(WIDTH * 0.27)))
-    EVAL_BAR_W = 28
-    COURT_PAD = max(22, min(30, int(min(WIDTH, HEIGHT) * 0.035)))
-    outer_pad = 18
-    gap_eval = 14
-    gap_side = 18
+    show_np = SHOW_NEURAL_PANEL and WIDTH >= 1040
+    NEURAL_PANEL_W = max(226, min(268, int(WIDTH * 0.20))) if show_np else 0
+    gap_neural = 14 if show_np else 0
 
-    avail_w = WIDTH - (outer_pad * 2 + EVAL_BAR_W + gap_eval + gap_side + SIDEBAR_W)
+    SIDEBAR_W = max(274, min(336, int(WIDTH * (0.23 if show_np else 0.27))))
+    EVAL_BAR_W = 26
+    COURT_PAD = max(22, min(28, int(min(WIDTH, HEIGHT) * 0.034)))
+    outer_pad = 16
+    gap_eval = 12
+    gap_side = 14
+
+    avail_w = WIDTH - (outer_pad * 2 + EVAL_BAR_W + gap_eval + gap_side + SIDEBAR_W + gap_neural + NEURAL_PANEL_W)
     avail_h = HEIGHT - outer_pad * 2
     max_court = min(avail_w, avail_h)
 
@@ -213,13 +221,14 @@ def updateLayout(win_w, win_h):
     BOARD_SIZE = BOX_SIZE * DIMENSION
     COURT_SIZE = BOARD_SIZE + COURT_PAD * 2
 
-    total_w = EVAL_BAR_W + gap_eval + COURT_SIZE + gap_side + SIDEBAR_W
+    total_w = EVAL_BAR_W + gap_eval + COURT_SIZE + gap_side + SIDEBAR_W + gap_neural + NEURAL_PANEL_W
     EVAL_X = max(12, (WIDTH - total_w) // 2)
     COURT_X = EVAL_X + EVAL_BAR_W + gap_eval
     COURT_Y = max(14, (HEIGHT - COURT_SIZE) // 2)
     BOARD_X = COURT_X + COURT_PAD
     BOARD_Y = COURT_Y + COURT_PAD
     SIDEBAR_X = COURT_X + COURT_SIZE + gap_side
+    NEURAL_PANEL_X = SIDEBAR_X + SIDEBAR_W + gap_neural
     MARGIN_Y = COURT_Y
 
     rescaleImages(BOX_SIZE)
@@ -763,6 +772,15 @@ def drawHighlights(screen, gs, display_board, valid_moves, selected_sq, premove,
         drawArrow(screen, a_start, a_end, flipped, color=(245, 158, 11, 200), width=8)
 
 
+def drawLiveThinkingArrow(screen, ai, ai_thinking, flipped):
+    """Draws a subtle live cyan arrow showing the move MasterAI is currently scanning."""
+    if not ai_thinking:
+        return
+    sq_pair = getattr(ai, "live_thought", {}).get("current_sq")
+    if sq_pair is not None:
+        drawArrow(screen, sq_pair[0], sq_pair[1], flipped, color=(56, 189, 248, 115), width=6)
+
+
 def drawPieces(screen, board, flipped, skip_squares=()):
     for r in range(8):
         for c in range(8):
@@ -988,6 +1006,164 @@ def drawSidebar(
     return buttons
 
 
+def drawNeuralPanel(screen, ai, ai_thinking, pondering):
+    """Renders live neuron activations, synapses, PV line, and search candidates."""
+    if NEURAL_PANEL_W <= 0:
+        return
+
+    panel = p.Rect(NEURAL_PANEL_X, COURT_Y, NEURAL_PANEL_W, COURT_SIZE)
+    is_raging = getattr(ai, "rage_level", 0) >= 2
+    p.draw.rect(screen, p.Color("#131A24"), panel, border_radius=12)
+    border_col = ACCENT_RED if is_raging else (ACCENT_TEAL if (ai_thinking or pondering) else CARD_BORDER)
+    p.draw.rect(screen, border_col, panel, width=2 if (ai_thinking or is_raging) else 1, border_radius=12)
+
+    thought = getattr(ai, "live_thought", {}) or {}
+    state = "THINKING" if ai_thinking else ("PONDER" if pondering else thought.get("state", "IDLE"))
+    now = time.perf_counter()
+    pulse = 0.5 + 0.5 * math.sin(now * 6.5)
+
+    # Header + Live Pulse Dot
+    dot_col = ACCENT_RED if is_raging else (ACCENT_TEAL if state == "THINKING" else (p.Color("#60A5FA") if state == "PONDER" else TEXT_MUTED))
+    p.draw.circle(screen, dot_col, (panel.x + 16, panel.y + 18), 5)
+    screen.blit(renderFitText("NEURAL BRAIN LIVE", 13, TEXT_PRIMARY, panel.w - 92, bold=True), (panel.x + 28, panel.y + 10))
+
+    st_bg = p.Color("#3B1620") if is_raging else (p.Color("#103234") if state == "THINKING" else p.Color("#1E293B"))
+    st_lbl = getFont(10, bold=True).render(state, True, dot_col)
+    st_rect = p.Rect(panel.right - st_lbl.get_width() - 18, panel.y + 9, st_lbl.get_width() + 10, 18)
+    p.draw.rect(screen, st_bg, st_rect, border_radius=6)
+    screen.blit(st_lbl, st_lbl.get_rect(center=st_rect.center))
+
+    # Neural Network Graph Box (784 -> 64 -> 32 -> 1)
+    graph_rect = p.Rect(panel.x + 10, panel.y + 34, panel.w - 20, min(230, max(160, int(COURT_SIZE * 0.35))))
+    p.draw.rect(screen, p.Color("#0D1219"), graph_rect, border_radius=9)
+    p.draw.rect(screen, p.Color("#223044"), graph_rect, width=1, border_radius=9)
+
+    brain = thought.get("brain") or {}
+    inputs = brain.get("inputs", [0.0] * 8)
+    h1 = brain.get("h1", [0.0] * 12)
+    h2 = brain.get("h2", [0.0] * 8)
+    out_norm = float(brain.get("output_norm", 0.0))
+    out_cp = int(brain.get("output_cp", 0))
+
+    layers = [inputs, h1, h2, [out_norm]]
+    lx_list = [
+        graph_rect.x + 22,
+        graph_rect.x + int(graph_rect.w * 0.38),
+        graph_rect.x + int(graph_rect.w * 0.70),
+        graph_rect.right - 22,
+    ]
+    layer_pts = []
+    for li, vals in enumerate(layers):
+        n = len(vals)
+        pts = []
+        top_pad = graph_rect.y + 22
+        usable_h = graph_rect.h - 36
+        for i, val in enumerate(vals):
+            py = top_pad + usable_h // 2 if n == 1 else int(top_pad + i * (usable_h / max(1, n - 1)))
+            pts.append((lx_list[li], py, float(val)))
+        layer_pts.append(pts)
+
+    # Synapses between consecutive layers (brightness reflects real activation product)
+    wave_pos = (now * 2.4) % 3.0 if (ai_thinking or pondering) else -1.0
+    syn_surf = p.Surface((graph_rect.w, graph_rect.h), p.SRCALPHA)
+    for li in range(3):
+        a_pts = layer_pts[li]
+        b_pts = layer_pts[li + 1]
+        wave_boost = 1.0 + 0.55 * max(0.0, 1.0 - abs(wave_pos - li)) if wave_pos >= 0 else 1.0
+        for ai_idx, (x1, y1, v1) in enumerate(a_pts):
+            for bi_idx, (x2, y2, v2) in enumerate(b_pts):
+                if li < 2 and (ai_idx + bi_idx) % 2 == 1 and abs(v1 * v2) < 0.08:
+                    continue
+                strength = min(1.0, (abs(v1) * 0.5 + abs(v2) * 0.5) * wave_boost)
+                if strength < 0.06:
+                    alpha = 18
+                    col = (71, 85, 105, alpha)
+                elif v1 * v2 >= 0:
+                    alpha = int(35 + 150 * strength)
+                    col = (46, 196, 182, alpha)
+                else:
+                    alpha = int(35 + 140 * strength)
+                    col = (249, 115, 22, alpha)
+                p.draw.line(syn_surf, col, (x1 - graph_rect.x, y1 - graph_rect.y), (x2 - graph_rect.x, y2 - graph_rect.y), 1)
+    screen.blit(syn_surf, graph_rect.topleft)
+
+    # Neurons
+    layer_names = ("IN", "H1", "H2", "OUT")
+    for li, pts in enumerate(layer_pts):
+        lbl = getFont(9, bold=True).render(layer_names[li], True, TEXT_MUTED)
+        screen.blit(lbl, (lx_list[li] - lbl.get_width() // 2, graph_rect.y + 5))
+        for nx, ny, val in pts:
+            mag = min(1.0, abs(val))
+            rad = 9 if li == 3 else (4 + int(mag * 3))
+            if mag < 0.08:
+                ncol = p.Color("#334155")
+            elif val > 0:
+                ncol = p.Color("#2EC4B6") if mag < 0.6 else p.Color("#4ADE80")
+            else:
+                ncol = p.Color("#FB923C") if mag < 0.6 else p.Color("#EF4444")
+            if ai_thinking and mag > 0.35:
+                glow = int(4 + rad + pulse * 3)
+                gsurf = p.Surface((glow * 2 + 2, glow * 2 + 2), p.SRCALPHA)
+                p.draw.circle(gsurf, (ncol.r, ncol.g, ncol.b, 55), (glow + 1, glow + 1), glow)
+                screen.blit(gsurf, (nx - glow - 1, ny - glow - 1))
+            p.draw.circle(screen, ncol, (nx, ny), rad)
+            p.draw.circle(screen, p.Color("#E2E8F0"), (nx, ny), rad, width=1)
+
+    # Telemetry Stats Box
+    tel_y = graph_rect.bottom + 8
+    tel_rect = p.Rect(panel.x + 10, tel_y, panel.w - 20, 74)
+    p.draw.rect(screen, CARD_BG, tel_rect, border_radius=8)
+    p.draw.rect(screen, CARD_BORDER, tel_rect, width=1, border_radius=8)
+
+    d_val = thought.get("depth", 0)
+    n_val = thought.get("nodes", 0)
+    nps_val = thought.get("nps", 0)
+    cur_mv = thought.get("current_move", "") or "-"
+    nn_str = f"{out_cp:+d} cp"
+
+    screen.blit(renderFitText(f"Depth: D{d_val}   Nodes: {n_val:,}", 12, TEXT_PRIMARY, tel_rect.w - 16, mono=True), (tel_rect.x + 8, tel_rect.y + 6))
+    nps_txt = f"{nps_val / 1000:.1f}k/s" if nps_val >= 1000 else f"{nps_val}/s"
+    screen.blit(renderFitText(f"NPS: {nps_txt}   Scan: {cur_mv}", 12, ACCENT_TEAL, tel_rect.w - 16, mono=True), (tel_rect.x + 8, tel_rect.y + 27))
+    nn_col = p.Color("#4ADE80") if out_cp >= 0 else p.Color("#FB923C")
+    screen.blit(renderFitText(f"NN Residual: {nn_str}   Act: {brain.get('active_pieces', 32)}", 12, nn_col, tel_rect.w - 16, mono=True), (tel_rect.x + 8, tel_rect.y + 48))
+
+    # Principal Variation (Thought Line)
+    pv_y = tel_rect.bottom + 8
+    pv_rect = p.Rect(panel.x + 10, pv_y, panel.w - 20, 44)
+    p.draw.rect(screen, CARD_BG, pv_rect, border_radius=8)
+    p.draw.rect(screen, CARD_BORDER, pv_rect, width=1, border_radius=8)
+    pv_list = thought.get("pv", [])
+    pv_str = " -> ".join(pv_list) if pv_list else "Awaiting search..."
+    screen.blit(renderFitText("AI THOUGHT LINE (PV)", 10, TEXT_MUTED, pv_rect.w - 16, bold=True), (pv_rect.x + 8, pv_rect.y + 5))
+    screen.blit(renderFitText(pv_str, 12, ACCENT_GOLD, pv_rect.w - 16, mono=True, bold=True), (pv_rect.x + 8, pv_rect.y + 21))
+
+    # Top Candidate Move Bars
+    cand_y = pv_rect.bottom + 8
+    cand_h = max(60, panel.bottom - 26 - cand_y)
+    cand_rect = p.Rect(panel.x + 10, cand_y, panel.w - 20, cand_h)
+    p.draw.rect(screen, CARD_BG, cand_rect, border_radius=8)
+    p.draw.rect(screen, CARD_BORDER, cand_rect, width=1, border_radius=8)
+    screen.blit(renderFitText("CANDIDATE EVALUATION", 10, TEXT_MUTED, cand_rect.w - 16, bold=True), (cand_rect.x + 8, cand_rect.y + 6))
+
+    candidates = thought.get("candidates", [])
+    max_rows = max(1, (cand_rect.h - 28) // 26)
+    for idx, (mv_txt, cp_val) in enumerate(candidates[:max_rows]):
+        ry = cand_rect.y + 26 + idx * 26
+        bar_w = cand_rect.w - 16
+        ratio = max(0.08, min(1.0, 0.5 + cp_val / 600.0))
+        bg_r = p.Rect(cand_rect.x + 8, ry, bar_w, 20)
+        p.draw.rect(screen, p.Color("#141B26"), bg_r, border_radius=5)
+        fill_col = p.Color("#1E5F5B") if idx == 0 else p.Color("#253346")
+        p.draw.rect(screen, fill_col, p.Rect(bg_r.x, bg_r.y, int(bar_w * ratio), 20), border_radius=5)
+        cp_lbl = f"{cp_val / 100:+.2f}" if abs(cp_val) < 90000 else ("MATE" if cp_val > 0 else "-MATE")
+        screen.blit(renderFitText(f"{idx + 1}. {mv_txt}", 12, TEXT_PRIMARY, bar_w - 58, mono=True, bold=(idx == 0)), (bg_r.x + 6, bg_r.y + 2))
+        s_surf = getFont(11, bold=True, mono=True).render(cp_lbl, True, ACCENT_GOLD if idx == 0 else TEXT_MUTED)
+        screen.blit(s_surf, (bg_r.right - s_surf.get_width() - 6, bg_r.y + 3))
+
+    foot = renderFitText("Toggle Neural Panel: Press [N]", 10, TEXT_MUTED, panel.w - 20)
+    screen.blit(foot, (panel.centerx - foot.get_width() // 2, panel.bottom - 18))
+
+
 def drawGameState(
     screen, gs, display_board, theme, valid_moves, selected_sq, premove, marked_squares, arrows,
     hint_move, flipped, mode, human_is_white, player_name, ai, ai_thinking, pondering, eval_ratio,
@@ -999,6 +1175,7 @@ def drawGameState(
     eval_ratio = drawEvalBar(screen, ai.last_eval_cp, eval_ratio, flipped)
     drawCourtAndBoard(screen, theme, flipped)
     drawHighlights(screen, gs, display_board, valid_moves, selected_sq, premove, marked_squares, arrows, hint_move, flipped, is_live)
+    drawLiveThinkingArrow(screen, ai, ai_thinking, flipped)
     drawPieces(screen, display_board, flipped, skip_squares=skip_squares)
     if dragging is not None:
         piece, mx, my = dragging
@@ -1007,6 +1184,7 @@ def drawGameState(
         screen, gs, display_board, mode, human_is_white, player_name, ai, ai_thinking, pondering,
         w_clock, b_clock, last_review, sound_on, view_ply, total_plies, toast_msg, p.mouse.get_pos()
     )
+    drawNeuralPanel(screen, ai, ai_thinking, pondering)
     return buttons, eval_ratio
 
 
@@ -1134,8 +1312,9 @@ def drawGameOverModal(screen, text, subtext):
 def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, player_name):
     gs = engine.GameState()
     valid_moves = gs.getValidMoves()
-    ai = ai_engine.MasterAI(time_limit=2.2, max_depth=14)
+    ai = ai_engine.MasterAI(time_limit=2.6, max_depth=18)
     hint_ai = ai_engine.MasterAI(time_limit=0.6, max_depth=6)
+    ai.refreshBrainSnapshot(gs, state="IDLE")
 
     _, base_sec, inc_sec = TIME_CONTROLS[tc_idx]
     w_clock = base_sec
@@ -1338,6 +1517,7 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
                 em, msg, col, is_rage = react
                 spawnFloatingReaction(floating_reactions, em, msg, "Master AI", col, is_ai=True, is_rage=is_rage)
         ai.last_eval_cp = eval_after
+        ai.refreshBrainSnapshot(gs, state="THINKING" if mode == "pvai" else "IDLE")
 
         match_move_records.append({
             "ply": len(gs.move_log),
@@ -1397,6 +1577,7 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
                 undone = True
         valid_moves = gs.getValidMoves()
         ai.last_eval_cp = ai_engine.evaluate(gs, ai.trainer)
+        ai.refreshBrainSnapshot(gs, state="IDLE")
         selected_sq = None
         view_ply = None
         hint_move = None
@@ -1419,6 +1600,7 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
         gs = engine.GameState()
         valid_moves = gs.getValidMoves()
         ai.resetGameState()
+        ai.refreshBrainSnapshot(gs, state="IDLE")
         selected_sq = None
         dragging_sq = None
         drag_pos = None
@@ -1590,6 +1772,10 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
                         view_ply = None
                     else:
                         view_ply += 1
+                elif e.key == p.K_n:
+                    global SHOW_NEURAL_PANEL
+                    SHOW_NEURAL_PANEL = not SHOW_NEURAL_PANEL
+                    updateLayout(WIDTH, HEIGHT)
                 elif e.key in (p.K_1, p.K_2, p.K_3, p.K_4, p.K_5, p.K_6):
                     triggerHumanEmoji(e.key - p.K_1)
                 elif e.key == p.K_z and not ai_thinking:

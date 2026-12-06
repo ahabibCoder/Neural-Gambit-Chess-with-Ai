@@ -788,6 +788,18 @@ class MasterAI:
         self.rage_level = 0  # 0=Calm, 1=Focused, 2=Annoyed, 3=RAGING
         self.mood_label = "Neural Calm"
         self.last_commentary = "Neural Core online. Make your best move!"
+        self.live_thought = {
+            "state": "IDLE",
+            "depth": 0,
+            "nodes": 0,
+            "nps": 0,
+            "eval_cp": 0,
+            "current_move": "",
+            "current_sq": None,
+            "candidates": [],
+            "pv": [],
+            "brain": None,
+        }
         self.profiler = PlayerProfiler()
         self.trainer = SelfTrainer()
         self.neural = NEURAL_BRAIN
@@ -806,7 +818,57 @@ class MasterAI:
         self.rage_level = 0
         self.mood_label = "Neural Calm"
         self.last_commentary = "Neural Core online. Make your best move!"
+        self.live_thought = {
+            "state": "IDLE",
+            "depth": 0,
+            "nodes": 0,
+            "nps": 0,
+            "eval_cp": 0,
+            "current_move": "",
+            "current_sq": None,
+            "candidates": [],
+            "pv": [],
+            "brain": None,
+        }
         self.profiler.reset()
+
+    def refreshBrainSnapshot(self, gs, state="IDLE"):
+        """Updates live neuron activation snapshot for the current board position."""
+        if self.neural is None:
+            return
+        snap = self.neural.inspect_activations(gs)
+        cur = dict(self.live_thought)
+        cur["state"] = state
+        cur["brain"] = snap
+        self.live_thought = cur
+
+    def _extract_pv(self, gs, first_move, max_len=5):
+        """Extracts the Principal Variation move list from TT starting with `first_move`."""
+        pv = []
+        made = []
+        seen_hashes = {gs.zobrist_hash}
+        try:
+            cur_move = first_move
+            for _ in range(max_len):
+                if cur_move is None:
+                    break
+                pv.append(cur_move.getChessNotation())
+                gs.makeMove(cur_move)
+                made.append(cur_move)
+                if gs.zobrist_hash in seen_hashes:
+                    break
+                seen_hashes.add(gs.zobrist_hash)
+                tt_entry = self.tt.get(gs.zobrist_hash)
+                if tt_entry is None:
+                    break
+                next_id = tt_entry[3]
+                cur_move = next((m for m in gs.getValidMoves() if m.moveID == next_id), None)
+        except Exception:
+            pass
+        finally:
+            for _ in range(len(made)):
+                gs.undoMove()
+        return pv
 
     def clear(self):
         self.resetGameState()
@@ -1183,6 +1245,8 @@ class MasterAI:
         self.stop_time = self.start_time + 8.0
 
         try:
+            if self.neural is not None:
+                self.refreshBrainSnapshot(gs, state="PONDERING")
             learned = [m for m, _ in self.trainer.predictPlayerMoves(gs, valid_moves, top_k=3)]
             tactical = self._orderMoves(valid_moves, None, 0)[:4]
             candidates = []
@@ -1202,12 +1266,24 @@ class MasterAI:
                     gs.makeMove(hm)
                     try:
                         self._negamax(gs, depth, -INF, INF, 1, True)
+                        cur = dict(self.live_thought)
+                        cur["state"] = "PONDERING"
+                        cur["depth"] = depth
+                        cur["nodes"] = self.nodes
+                        cur["current_move"] = f"If {hm.getChessNotation()}"
+                        cur["current_sq"] = ((hm.start_row, hm.start_col), (hm.end_row, hm.end_col))
+                        self.live_thought = cur
                     finally:
                         gs.undoMove()
         except _SearchTimeout:
             pass
         finally:
             self.stop_event = None
+            cur = dict(self.live_thought)
+            if cur.get("state") == "PONDERING":
+                cur["state"] = "IDLE"
+                cur["current_sq"] = None
+                self.live_thought = cur
 
     def findBestMove(self, gs, valid_moves):
         if not valid_moves:
@@ -1225,9 +1301,23 @@ class MasterAI:
         book_move = self._checkBook(gs, valid_moves)
         if book_move is not None:
             gs.makeMove(book_move)
-            self.last_eval_cp = evaluate(gs, self.trainer)
+            ev = evaluate(gs, self.trainer)
+            brain_snap = self.neural.inspect_activations(gs) if self.neural else None
             gs.undoMove()
+            self.last_eval_cp = ev
             self.last_depth = 0
+            self.live_thought = {
+                "state": "BOOK",
+                "depth": 0,
+                "nodes": 1,
+                "nps": 0,
+                "eval_cp": ev,
+                "current_move": book_move.getChessNotation(),
+                "current_sq": None,
+                "candidates": [(book_move.getChessNotation(), ev)],
+                "pv": [book_move.getChessNotation()],
+                "brain": brain_snap,
+            }
             return book_move
 
         # Stage 2: Deep Iterative Deepening Search (rage boosts search time slightly!)
@@ -1270,6 +1360,16 @@ class MasterAI:
                     root_scores = []
 
                     for idx, move in enumerate(ordered):
+                        elapsed = max(0.001, time.perf_counter() - self.start_time)
+                        cur_snap = dict(self.live_thought)
+                        cur_snap["state"] = "THINKING"
+                        cur_snap["depth"] = depth
+                        cur_snap["nodes"] = self.nodes
+                        cur_snap["nps"] = int(self.nodes / elapsed)
+                        cur_snap["current_move"] = move.getChessNotation()
+                        cur_snap["current_sq"] = ((move.start_row, move.start_col), (move.end_row, move.end_col))
+                        self.live_thought = cur_snap
+
                         is_full = False
                         gs.makeMove(move)
                         try:
@@ -1306,6 +1406,26 @@ class MasterAI:
                 self.last_depth = depth
                 self.last_eval_cp = turn_mult * best_score_side
 
+                elapsed = max(0.001, time.perf_counter() - self.start_time)
+                ranked = sorted(root_scores, key=lambda x: x[0], reverse=True)[:4]
+                cand_list = [(m.getChessNotation(), turn_mult * s) for s, m in ranked]
+                pv_list = self._extract_pv(gs, best_move, max_len=5)
+                gs.makeMove(best_move)
+                brain_snap = self.neural.inspect_activations(gs) if self.neural else None
+                gs.undoMove()
+                self.live_thought = {
+                    "state": "THINKING",
+                    "depth": depth,
+                    "nodes": self.nodes,
+                    "nps": int(self.nodes / elapsed),
+                    "eval_cp": self.last_eval_cp,
+                    "current_move": best_move.getChessNotation(),
+                    "current_sq": ((best_move.start_row, best_move.start_col), (best_move.end_row, best_move.end_col)),
+                    "candidates": cand_list,
+                    "pv": pv_list,
+                    "brain": brain_snap,
+                }
+
                 if abs(best_score_side) >= CHECKMATE - 50:
                     break
             except _SearchTimeout:
@@ -1324,6 +1444,23 @@ class MasterAI:
                 best_move = scored_traps[0][2]
                 self.last_eval_cp = turn_mult * scored_traps[0][1]
 
+        gs.makeMove(best_move)
+        brain_snap = self.neural.inspect_activations(gs) if self.neural else None
+        gs.undoMove()
+        elapsed = max(0.001, time.perf_counter() - self.start_time)
+        ranked = sorted(best_root_scores, key=lambda x: x[0], reverse=True)[:4] if best_root_scores else [(best_score_side, best_move)]
+        self.live_thought = {
+            "state": "IDLE",
+            "depth": self.last_depth,
+            "nodes": self.nodes,
+            "nps": int(self.nodes / elapsed),
+            "eval_cp": self.last_eval_cp,
+            "current_move": best_move.getChessNotation(),
+            "current_sq": None,
+            "candidates": [(m.getChessNotation(), turn_mult * s) for s, m in ranked],
+            "pv": self._extract_pv(gs, best_move, max_len=5),
+            "brain": brain_snap,
+        }
         return best_move
 
     def updateMoodAndReact(self, event_kind, gs, move=None, eval_before=0, eval_after=0, ai_is_white=False, was_predicted=False):

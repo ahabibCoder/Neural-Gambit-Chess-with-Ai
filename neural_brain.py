@@ -286,6 +286,48 @@ class NeuralGambitNet:
         self.eval_cache[zkey] = cp
         return cp
 
+    def inspect_activations(self, gs):
+        """
+        Runs a forward pass and returns live layer activations for the UI visualizer:
+          - inputs: 8 normalized macro signals
+          - h1: 12 sampled/grouped Layer-1 activations in [-1, 1]
+          - h2: 8 sampled/grouped Layer-2 activations in [-1, 1]
+          - output_cp: final Value Head output in centipawns
+          - active_pieces: number of active board pieces
+        """
+        active, macro = extract_active_indices_and_macro(gs)
+        macro_arr = np.asarray(macro, dtype=np.float32)
+
+        h1_raw = self.W1[active].sum(axis=0) + macro_arr @ self.W1[768:] + self.b1
+        h1 = np.where(h1_raw > 0.0, h1_raw, 0.1 * h1_raw)
+
+        h2_raw = h1 @ self.W2 + self.b2
+        h2 = np.where(h2_raw > 0.0, h2_raw, 0.1 * h2_raw)
+
+        out = float(np.tanh((h2 @ self.W3 + self.b3)[0]))
+        cp = int(round(out * self.VALUE_SCALE_CP))
+
+        h1_norm = np.tanh(h1[:48].reshape(12, 4).mean(axis=1)).tolist()
+        h2_norm = np.tanh(h2[:32].reshape(8, 4).mean(axis=1)).tolist()
+        inputs_norm = [
+            float(macro[6]),   # Material
+            float(macro[8]),   # Center
+            float(macro[13]),  # King Shield
+            float(macro[10]),  # Passed Pawns
+            float(macro[12]),  # Open Rooks
+            float(macro[7]),   # Bishop Pair
+            float(macro[5] * 2.0 - 1.0),  # Game Phase
+            float(macro[15]),  # Piece Density
+        ]
+        return {
+            "inputs": inputs_norm,
+            "h1": [float(v) for v in h1_norm],
+            "h2": [float(v) for v in h2_norm],
+            "output_cp": cp,
+            "output_norm": out,
+            "active_pieces": len(active),
+        }
+
     def move_policy_bonus(self, move):
         """Returns learned policy prior score for move ordering (pure-Python O(1) lookup)."""
         p_idx = PIECE_INDEX.get(move.piece_moved)
