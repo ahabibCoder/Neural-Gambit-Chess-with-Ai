@@ -96,6 +96,16 @@ IMAGES = {}
 SMALL_IMAGES = {}
 _LAST_SCALED_BOX = 0
 _FONT_CACHE = {}
+_EMOJI_FONT_CACHE = {}
+
+HUMAN_EMOJIS = [
+    ("😎", "Easy!", "taunt"),
+    ("😂", "Haha!", "taunt"),
+    ("🔥", "Fire!", "hype"),
+    ("🤔", "Hmm...", "think"),
+    ("😡", "Bring it!", "taunt"),
+    ("👏", "Well played!", "respect"),
+]
 
 
 class SoundBank:
@@ -233,6 +243,102 @@ def getFont(size, bold=False, mono=False):
     return f
 
 
+def getEmojiFont(size):
+    f = _EMOJI_FONT_CACHE.get(size)
+    if f is None:
+        try:
+            f = p.font.SysFont("segoeuiemoji,applecoloremoji,notocoloremoji,Segoe UI", size)
+        except Exception:
+            f = getFont(size)
+        _EMOJI_FONT_CACHE[size] = f
+    return f
+
+
+def spawnFloatingReaction(reactions, emoji, text, speaker, color_hex="#2EC4B6", is_ai=False, is_rage=False):
+    """Spawns a Ludo-King-style bottom-to-top floating emoji & commentary bubble."""
+    base_x = (BOARD_X + int(BOARD_SIZE * (0.28 if is_ai else 0.72)))
+    jitter_x = random.randint(-28, 28)
+    reactions.append({
+        "emoji": emoji,
+        "text": text,
+        "speaker": speaker,
+        "color": p.Color(color_hex),
+        "is_rage": is_rage,
+        "base_x": base_x + jitter_x,
+        "phase": random.uniform(0.0, 6.28),
+        "created_at": time.perf_counter(),
+        "duration": 3.3,
+    })
+    if len(reactions) > 8:
+        del reactions[0]
+
+
+def drawFloatingReactions(screen, reactions):
+    """Animates floating reactions from bottom to top, fading out smoothly at the top."""
+    if not reactions:
+        return
+    now = time.perf_counter()
+    alive = []
+    start_y = max(COURT_Y + 120, HEIGHT - 54)
+    end_y = max(14, COURT_Y + 6)
+
+    for item in reactions:
+        t = (now - item["created_at"]) / item["duration"]
+        if t >= 1.0:
+            continue
+        alive.append(item)
+
+        ease = 1.0 - (1.0 - t) ** 1.45
+        y = start_y - (start_y - end_y) * ease
+        sway = math.sin(t * 7.2 + item["phase"]) * 14.0
+        x = item["base_x"] + sway
+
+        if t < 0.12:
+            alpha = int(255 * (t / 0.12))
+            scale = 0.78 + 0.28 * (t / 0.12)
+        elif t > 0.70:
+            alpha = int(255 * max(0.0, (1.0 - t) / 0.30))
+            scale = 1.0
+        else:
+            alpha = 255
+            scale = 1.0
+
+        if alpha <= 4:
+            continue
+
+        em_surf = getEmojiFont(26).render(item["emoji"], True, TEXT_PRIMARY)
+        spk_surf = getFont(10, bold=True).render(item["speaker"].upper(), True, item["color"])
+        msg_surf = getFont(13, bold=True).render(item["text"], True, TEXT_PRIMARY)
+
+        text_w = max(spk_surf.get_width(), msg_surf.get_width())
+        pad_x, pad_y = 12, 8
+        pill_w = min(BOARD_SIZE - 24, em_surf.get_width() + text_w + pad_x * 2 + 10)
+        pill_h = max(em_surf.get_height(), spk_surf.get_height() + msg_surf.get_height()) + pad_y * 2
+
+        card = p.Surface((pill_w, pill_h), p.SRCALPHA)
+        bg_rgba = (68, 16, 24, 232) if item["is_rage"] else (15, 23, 42, 228)
+        b_col = item["color"]
+        p.draw.rect(card, bg_rgba, p.Rect(0, 0, pill_w, pill_h), border_radius=16)
+        p.draw.rect(card, (b_col.r, b_col.g, b_col.b, 235), p.Rect(0, 0, pill_w, pill_h), width=2, border_radius=16)
+
+        card.blit(em_surf, (pad_x, (pill_h - em_surf.get_height()) // 2))
+        tx = pad_x + em_surf.get_width() + 8
+        card.blit(spk_surf, (tx, pad_y - 1))
+        card.blit(msg_surf, (tx, pad_y + spk_surf.get_height() + 1))
+
+        if abs(scale - 1.0) > 0.02:
+            sw = max(16, int(pill_w * scale))
+            sh = max(16, int(pill_h * scale))
+            card = p.transform.smoothscale(card, (sw, sh))
+
+        card.set_alpha(alpha)
+        draw_x = max(BOARD_X + 6, min(BOARD_X + BOARD_SIZE - card.get_width() - 6, int(x - card.get_width() // 2)))
+        draw_y = int(y - card.get_height() // 2)
+        screen.blit(card, (draw_x, draw_y))
+
+    reactions[:] = alive
+
+
 def renderFitText(text, size, color, max_width, bold=False, mono=False):
     """Renders text guaranteed to stay within max_width without overlapping adjacent UI."""
     font = getFont(size, bold=bold, mono=mono)
@@ -345,11 +451,11 @@ def drawStartMenu(screen, clock, selected_theme_idx, selected_tc_idx, player_nam
         top_y = max(20, (HEIGHT - 580) // 2)
 
         # Header block
-        title_surf = getFont(40, bold=True).render("DEEPSQUARE", True, TEXT_PRIMARY)
+        title_surf = getFont(40, bold=True).render("NEURAL GAMBIT", True, TEXT_PRIMARY)
         screen.blit(title_surf, (cx - title_surf.get_width() // 2, top_y))
 
         badge_surf = renderFitText(
-            "SELF-TRAINING MASTER AI  •  EXCEL ANALYTICS", 13, ACCENT_GOLD, WIDTH - 40, bold=True
+            "LOCAL NEURAL CHESS AI  •  ALPHA-BETA  •  XLSX ANALYTICS", 13, ACCENT_GOLD, WIDTH - 40, bold=True
         )
         screen.blit(badge_surf, (cx - badge_surf.get_width() // 2, top_y + 48))
 
@@ -679,23 +785,34 @@ def drawSidebar(
     bot_title = player_name if mode == "pvp" else (player_name if human_is_white else f"{player_name} (B)")
 
     card_h = 70
-    info_h = 96 if mode == "pvai" else 52
+    info_h = 116 if mode == "pvai" else 52
     controls_h = 104
+    emoji_h = 34
     gap = 8
 
     def drawPlayerCard(y, title, is_white_side, is_turn, captured_list, advantage, clock_val, is_ai_card=False):
         rect = p.Rect(SIDEBAR_X, y, SIDEBAR_W, card_h)
-        p.draw.rect(screen, CARD_BG, rect, border_radius=10)
-        p.draw.rect(screen, ACCENT_GOLD if is_turn else CARD_BORDER, rect, width=2 if is_turn else 1, border_radius=10)
+        is_raging = is_ai_card and getattr(ai, "rage_level", 0) >= 2
+        p.draw.rect(screen, p.Color("#2A151B") if is_raging else CARD_BG, rect, border_radius=10)
+        border_col = ACCENT_RED if is_raging else (ACCENT_GOLD if is_turn else CARD_BORDER)
+        p.draw.rect(screen, border_col, rect, width=2 if (is_turn or is_raging) else 1, border_radius=10)
 
         badge_col = p.Color("#F1F5F9") if is_white_side else p.Color("#334155")
         p.draw.circle(screen, badge_col, (rect.x + 18, rect.y + 20), 8)
         p.draw.circle(screen, ACCENT_GOLD if is_turn else CARD_BORDER, (rect.x + 18, rect.y + 20), 8, width=2)
 
         # Reserve right area for status/clock so title NEVER overlaps it
-        right_reserve = 92 if clock_val is None else 76
+        right_reserve = 96 if clock_val is None else 76
         title_max_w = rect.w - 32 - right_reserve
-        screen.blit(renderFitText(title, 15, TEXT_PRIMARY, title_max_w, bold=True), (rect.x + 32, rect.y + 10))
+        display_title = title
+        if is_ai_card:
+            mood_icons = ("🧠", "⚡", "😤", "😡")
+            m_ic = mood_icons[min(3, getattr(ai, "rage_level", 0))]
+            display_title = f"{title} {m_ic}"
+            screen.blit(getEmojiFont(14).render(m_ic, True, TEXT_PRIMARY), (rect.x + 32, rect.y + 10))
+            screen.blit(renderFitText(title, 15, TEXT_PRIMARY, title_max_w - 22, bold=True), (rect.x + 54, rect.y + 10))
+        else:
+            screen.blit(renderFitText(display_title, 15, TEXT_PRIMARY, title_max_w, bold=True), (rect.x + 32, rect.y + 10))
 
         if clock_val is not None:
             low_time = clock_val < 20.0
@@ -761,17 +878,22 @@ def drawSidebar(
 
         pred_str = f"Pred: {ai.predicted_hits}/{ai.predicted_total}" if ai.predicted_total else f"Threats: {ai.last_threat_count}"
         p_surf = renderFitText(pred_str, 12, TEXT_MUTED, 95)
-        learned_str = f"Trained: {ai.trainer.games_learned}g / {ai.trainer.total_moves_learned}m"
+        nn_pos = ai.neural.positions_trained if getattr(ai, "neural", None) else 0
+        learned_str = f"NN: {nn_pos}p | {ai.trainer.games_learned}g"
         l_surf = renderFitText(learned_str, 12, ACCENT_TEAL, inner_w - p_surf.get_width() - 8)
         screen.blit(l_surf, (info_rect.x + 10, info_rect.y + 70))
         screen.blit(p_surf, (info_rect.right - p_surf.get_width() - 10, info_rect.y + 70))
+
+        mood_col = ACCENT_RED if ai.rage_level >= 2 else (ACCENT_GOLD if ai.rage_level == 1 else ACCENT_TEAL)
+        comm = getattr(ai, "last_commentary", "Neural Core online.")
+        screen.blit(renderFitText(f"[{ai.mood_label}] {comm}", 11, mood_col, inner_w, bold=True), (info_rect.x + 10, info_rect.y + 92))
     else:
         view_lbl = f"Review {view_ply}/{total_plies}" if view_ply is not None else f"Move {len(gs.move_log) // 2 + 1}"
         screen.blit(renderFitText(view_lbl, 12, TEXT_MUTED, inner_w), (info_rect.x + 10, info_rect.y + 28))
 
     # Move Log stretches cleanly to fill remaining height matching COURT_SIZE
     log_top = info_rect.bottom + gap
-    bot_card_y = COURT_Y + COURT_SIZE - controls_h - gap - card_h
+    bot_card_y = COURT_Y + COURT_SIZE - emoji_h - gap - controls_h - gap - card_h
     log_h = max(84, bot_card_y - gap - log_top)
     log_rect = p.Rect(SIDEBAR_X, log_top, SIDEBAR_W, log_h)
     p.draw.rect(screen, CARD_BG, log_rect, border_radius=10)
@@ -839,6 +961,21 @@ def drawSidebar(
         p.draw.rect(screen, ACCENT_GOLD if hov else CARD_BORDER, r_btn, width=1, border_radius=7)
         lbl = renderFitText(label, 12, TEXT_PRIMARY, col_w - 8, bold=True)
         screen.blit(lbl, lbl.get_rect(center=r_btn.center))
+
+    # Human Emoji Reaction Bar (1-6 keys or click)
+    em_y = btn_y0 + controls_h + gap - 2
+    em_n = len(HUMAN_EMOJIS)
+    em_gap = 5
+    em_w = (SIDEBAR_W - em_gap * (em_n - 1)) // em_n
+    for idx, (em_char, _, _) in enumerate(HUMAN_EMOJIS):
+        ex = SIDEBAR_X + idx * (em_w + em_gap)
+        er = p.Rect(ex, em_y, em_w, emoji_h)
+        buttons[f"emoji_{idx}"] = er
+        hov = er.collidepoint(mouse_pos)
+        p.draw.rect(screen, p.Color("#263347") if hov else CARD_BG, er, border_radius=8)
+        p.draw.rect(screen, ACCENT_TEAL if hov else CARD_BORDER, er, width=1, border_radius=8)
+        es = getEmojiFont(18).render(em_char, True, TEXT_PRIMARY)
+        screen.blit(es, es.get_rect(center=er.center))
 
     # Toast banner cleanly inside top of board when active
     if toast_msg:
@@ -1027,6 +1164,7 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
     result_pgn = "*"
     toast_msg = ""
     toast_until = 0.0
+    floating_reactions = []
 
     ai_thinking = False
     ai_result = None
@@ -1094,7 +1232,8 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
             )
             if mode == "pvai":
                 ai.trainer.trainFromMatch(match_move_records, ai_is_white=(not human_is_white), result_pgn=result_pgn)
-                showToast("Saved .xlsx & AI Self-Trained!")
+                ai.trainNeuralFromMatch(gs.move_log, match_move_records, result_pgn)
+                showToast("Saved .xlsx & Neural Brain Trained!")
             else:
                 showToast("Saved to chess_analytics.xlsx!")
         except Exception:
@@ -1166,6 +1305,7 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
         hint_move = None
         marked_squares.clear()
         arrows.clear()
+        floating_reactions.clear()
 
         pos_hash_before = gs.zobrist_hash
         eval_before = ai_engine.evaluate(gs, ai.trainer)
@@ -1190,6 +1330,13 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
 
         if mode == "pvai":
             ai.profiler.recordHumanMove(chosen_move, len(gs.move_log), gs.in_check, eval_drop)
+            react = ai.updateMoodAndReact(
+                "human_move", gs, chosen_move, eval_before, eval_after,
+                ai_is_white=(not human_is_white), was_predicted=was_predicted,
+            )
+            if react is not None:
+                em, msg, col, is_rage = react
+                spawnFloatingReaction(floating_reactions, em, msg, "Master AI", col, is_ai=True, is_rage=is_rage)
         ai.last_eval_cp = eval_after
 
         match_move_records.append({
@@ -1216,6 +1363,51 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
         evaluateGameOver()
         return True
 
+    def triggerHumanEmoji(idx):
+        if not (0 <= idx < len(HUMAN_EMOJIS)):
+            return
+        em_char, em_text, kind = HUMAN_EMOJIS[idx]
+        spawnFloatingReaction(floating_reactions, em_char, em_text, player_name, "#E2B857", is_ai=False, is_rage=False)
+        if mode == "pvai" and kind == "taunt":
+            react = ai.updateMoodAndReact("human_taunt", gs, ai_is_white=(not human_is_white))
+            if react is not None:
+                em, msg, col, is_rage = react
+                spawnFloatingReaction(floating_reactions, em, msg, "Master AI", col, is_ai=True, is_rage=is_rage)
+
+    def performUndo():
+        nonlocal valid_moves, selected_sq, view_ply, hint_move, ponder_ply, game_over
+        stopPonder()
+        undone = False
+        if mode == "pvai":
+            if len(gs.move_log) >= 2:
+                gs.undoMove()
+                gs.undoMove()
+                board_snapshots.pop()
+                board_snapshots.pop()
+                if len(match_move_records) >= 2:
+                    match_move_records.pop()
+                    match_move_records.pop()
+                undone = True
+        else:
+            if gs.move_log:
+                gs.undoMove()
+                board_snapshots.pop()
+                if match_move_records:
+                    match_move_records.pop()
+                undone = True
+        valid_moves = gs.getValidMoves()
+        ai.last_eval_cp = ai_engine.evaluate(gs, ai.trainer)
+        selected_sq = None
+        view_ply = None
+        hint_move = None
+        ponder_ply = -1
+        game_over = False
+        if undone and mode == "pvai":
+            react = ai.updateMoodAndReact("human_undo", gs, ai_is_white=(not human_is_white))
+            if react is not None:
+                em, msg, col, is_rage = react
+                spawnFloatingReaction(floating_reactions, em, msg, "Master AI", col, is_ai=True, is_rage=is_rage)
+
     def resetMatch():
         nonlocal gs, valid_moves, selected_sq, dragging_sq, drag_pos, premove, hint_move, last_review
         nonlocal eval_ratio, game_over, match_recorded, ai_thinking, ai_result, game_generation, w_clock, b_clock, last_tick, view_ply, result_pgn, ponder_ply
@@ -1235,6 +1427,7 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
         last_review = None
         marked_squares.clear()
         arrows.clear()
+        floating_reactions.clear()
         board_snapshots[:] = [copy.deepcopy(gs.board)]
         match_move_records.clear()
         view_ply = None
@@ -1327,6 +1520,12 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
                 view_ply = None
                 ponder_ply = -1
                 playMoveSound(matched)
+                react = ai.updateMoodAndReact(
+                    "ai_move", gs, matched, eval_before, eval_after, ai_is_white=(not human_is_white),
+                )
+                if react is not None:
+                    em, msg, col, is_rage = react
+                    spawnFloatingReaction(floating_reactions, em, msg, "Master AI", col, is_ai=True, is_rage=is_rage)
                 eval_ratio = animateMove(
                     matched, screen, gs, theme, valid_moves, flipped, mode, human_is_white,
                     player_name, ai, False, eval_ratio, w_clock, b_clock, last_review,
@@ -1353,6 +1552,7 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
             w_clock, b_clock, last_review, sound.enabled, view_ply, len(board_snapshots) - 1, toast_msg,
             skip_squares=skip_sq, dragging=dragging_render
         )
+        drawFloatingReactions(screen, floating_reactions)
 
         play_again_btn = menu_modal_btn = None
         if game_over and view_ply is None:
@@ -1390,30 +1590,10 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
                         view_ply = None
                     else:
                         view_ply += 1
+                elif e.key in (p.K_1, p.K_2, p.K_3, p.K_4, p.K_5, p.K_6):
+                    triggerHumanEmoji(e.key - p.K_1)
                 elif e.key == p.K_z and not ai_thinking:
-                    stopPonder()
-                    if mode == "pvai":
-                        if len(gs.move_log) >= 2:
-                            gs.undoMove()
-                            gs.undoMove()
-                            board_snapshots.pop()
-                            board_snapshots.pop()
-                            if len(match_move_records) >= 2:
-                                match_move_records.pop()
-                                match_move_records.pop()
-                    else:
-                        if gs.move_log:
-                            gs.undoMove()
-                            board_snapshots.pop()
-                            if match_move_records:
-                                match_move_records.pop()
-                    valid_moves = gs.getValidMoves()
-                    ai.last_eval_cp = ai_engine.evaluate(gs, ai.trainer)
-                    selected_sq = None
-                    view_ply = None
-                    hint_move = None
-                    ponder_ply = -1
-                    game_over = False
+                    performUndo()
 
             elif e.type == p.MOUSEBUTTONDOWN and e.button == 3:
                 sq = screenToBoard(e.pos[0], e.pos[1], flipped)
@@ -1506,29 +1686,13 @@ def runGame(screen, clock, sound, mode, human_is_white, theme_idx, tc_idx, playe
                     showToast(f"Saved {fname}")
                     continue
                 elif buttons["undo"].collidepoint(e.pos) and not ai_thinking:
-                    stopPonder()
-                    if mode == "pvai":
-                        if len(gs.move_log) >= 2:
-                            gs.undoMove()
-                            gs.undoMove()
-                            board_snapshots.pop()
-                            board_snapshots.pop()
-                            if len(match_move_records) >= 2:
-                                match_move_records.pop()
-                                match_move_records.pop()
-                    else:
-                        if gs.move_log:
-                            gs.undoMove()
-                            board_snapshots.pop()
-                            if match_move_records:
-                                match_move_records.pop()
-                    valid_moves = gs.getValidMoves()
-                    ai.last_eval_cp = ai_engine.evaluate(gs, ai.trainer)
-                    selected_sq = None
-                    view_ply = None
-                    hint_move = None
-                    ponder_ply = -1
-                    game_over = False
+                    performUndo()
+                    continue
+                elif any(buttons.get(f"emoji_{i}") and buttons[f"emoji_{i}"].collidepoint(e.pos) for i in range(len(HUMAN_EMOJIS))):
+                    for i in range(len(HUMAN_EMOJIS)):
+                        if buttons[f"emoji_{i}"].collidepoint(e.pos):
+                            triggerHumanEmoji(i)
+                            break
                     continue
 
                 sq = screenToBoard(e.pos[0], e.pos[1], flipped)
@@ -1602,7 +1766,7 @@ def main():
             pass
     xlsx_store.ensure_analytics_workbook()
     p.init()
-    p.display.set_caption("DeepSquare — Master Chess AI")
+    p.display.set_caption("Neural Gambit — Master Chess AI")
     screen = p.display.set_mode((WIDTH, HEIGHT), p.RESIZABLE)
     loadImages()
     updateLayout(WIDTH, HEIGHT)

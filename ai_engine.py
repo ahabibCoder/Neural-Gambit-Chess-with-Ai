@@ -3,7 +3,10 @@ import os
 import random
 import time
 from engine import ZOBRIST_EP, ZOBRIST_SIDE
+import neural_brain
 import xlsx_store
+
+NEURAL_BRAIN = neural_brain.NeuralGambitNet()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MEMORY_PATH = os.path.join(BASE_DIR, "ai_memory.json")
@@ -452,7 +455,7 @@ class SelfTrainer:
         self.save()
 
 
-def evaluate(gs, trainer=None):
+def _classical_evaluate(gs, trainer=None):
     """
     Self-Tuned Aggressive Grandmaster Evaluation (centipawns, + = White advantage).
     """
@@ -659,9 +662,32 @@ def evaluate(gs, trainer=None):
 
     clamped_phase = 24 if phase > 24 else phase
     score = (mg_score * clamped_phase + eg_score * (24 - clamped_phase)) // 24
+
+    # Endgame mop-up evaluation: drive losing king to corner & bring winning king closer
+    if clamped_phase <= 6 and abs(score) >= 240:
+        king_dist = abs(wkr - bkr) + abs(wkc - bkc)
+        if score > 0:
+            lose_edge = max(abs(bkr - 3.5), abs(bkc - 3.5))
+            score += int(lose_edge * 14) + (14 - king_dist) * 8
+        else:
+            lose_edge = max(abs(wkr - 3.5), abs(wkc - 3.5))
+            score -= int(lose_edge * 14) + (14 - king_dist) * 8
+
     score += 12 if gs.white_to_move else -12
     if trainer is not None:
         score += int(trainer.getPositionBias(gs.zobrist_hash))
+    return score
+
+
+def evaluate(gs, trainer=None, use_neural=True):
+    """
+    Hybrid Grandmaster Evaluation:
+    Combines exact tactical evaluation with the dedicated local NeuralGambitNet
+    positional residual.
+    """
+    score = _classical_evaluate(gs, trainer)
+    if use_neural and NEURAL_BRAIN is not None:
+        score += int(NEURAL_BRAIN.forward_single(gs) * 0.45)
     return score
 
 
@@ -743,7 +769,7 @@ class MasterAI:
     - Trap Selector: Exploits predicted human weaknesses while staying objectively sound
     """
 
-    def __init__(self, time_limit=2.2, max_depth=14):
+    def __init__(self, time_limit=2.8, max_depth=18):
         self.time_limit = time_limit
         self.max_depth = max_depth
         self.tt = {}
@@ -759,8 +785,12 @@ class MasterAI:
         self.last_predicted_moves = []
         self.predicted_hits = 0
         self.predicted_total = 0
+        self.rage_level = 0  # 0=Calm, 1=Focused, 2=Annoyed, 3=RAGING
+        self.mood_label = "Neural Calm"
+        self.last_commentary = "Neural Core online. Make your best move!"
         self.profiler = PlayerProfiler()
         self.trainer = SelfTrainer()
+        self.neural = NEURAL_BRAIN
 
     def resetGameState(self):
         """Resets per-game search caches while preserving long-term self-trained memory."""
@@ -773,6 +803,9 @@ class MasterAI:
         self.last_predicted_moves = []
         self.predicted_hits = 0
         self.predicted_total = 0
+        self.rage_level = 0
+        self.mood_label = "Neural Calm"
+        self.last_commentary = "Neural Core online. Make your best move!"
         self.profiler.reset()
 
     def clear(self):
@@ -826,7 +859,63 @@ class MasterAI:
         self.last_threat_count = len(opp_moves) if "opp_moves" in locals() else 0
         return threat_squares
 
-    def _scoreMove(self, move, tt_move_id, ply, threat_squares=()):
+    def _is_square_defended_by(self, board, row, col, by_color):
+        """Fast check whether (row, col) is defended/attacked by `by_color`."""
+        pawn_dir = 1 if by_color == "w" else -1
+        pr = row + pawn_dir
+        if 0 <= pr <= 7:
+            if col - 1 >= 0 and board[pr][col - 1] == by_color + "p":
+                return 100
+            if col + 1 <= 7 and board[pr][col + 1] == by_color + "p":
+                return 100
+        for dr, dc in ((-2, -1), (-2, 1), (-1, 2), (1, 2), (2, -1), (2, 1), (-1, -2), (1, -2)):
+            nr, nc = row + dr, col + dc
+            if 0 <= nr <= 7 and 0 <= nc <= 7 and board[nr][nc] == by_color + "N":
+                return 320
+        for dr, dc in ((-1, -1), (-1, 1), (1, -1), (1, 1)):
+            for i in range(1, 8):
+                nr, nc = row + dr * i, col + dc * i
+                if not (0 <= nr <= 7 and 0 <= nc <= 7):
+                    break
+                pc = board[nr][nc]
+                if pc != "--":
+                    if pc[0] == by_color and pc[1] in ("B", "Q"):
+                        return 330 if pc[1] == "B" else 900
+                    break
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            for i in range(1, 8):
+                nr, nc = row + dr * i, col + dc * i
+                if not (0 <= nr <= 7 and 0 <= nc <= 7):
+                    break
+                pc = board[nr][nc]
+                if pc != "--":
+                    if pc[0] == by_color and pc[1] in ("R", "Q"):
+                        return 500 if pc[1] == "R" else 900
+                    break
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == 0 and dc == 0:
+                    continue
+                kr, kc = row + dr, col + dc
+                if 0 <= kr <= 7 and 0 <= kc <= 7 and board[kr][kc] == by_color + "K":
+                    return 20000
+        return 0
+
+    def _see_capture(self, board, move):
+        """Lightweight Static Exchange Evaluation (SEE) approximation for captures."""
+        if not move.is_capture:
+            return 0
+        victim = MG_VALUES.get(move.piece_captured[1], 100)
+        attacker = MG_VALUES.get(move.piece_moved[1], 100)
+        if victim >= attacker:
+            return victim - attacker + 40
+        def_color = "b" if move.piece_moved[0] == "w" else "w"
+        lowest_def = self._is_square_defended_by(board, move.end_row, move.end_col, def_color)
+        if lowest_def == 0:
+            return victim
+        return victim - attacker
+
+    def _scoreMove(self, move, tt_move_id, ply, threat_squares=(), board=None):
         if move.moveID == tt_move_id:
             return 2_000_000
         if move.is_pawn_promotion:
@@ -834,6 +923,10 @@ class MasterAI:
         if move.is_capture:
             victim = MG_VALUES.get(move.piece_captured[1], 100)
             attacker = MG_VALUES.get(move.piece_moved[1], 100)
+            if board is not None and victim < attacker:
+                see = self._see_capture(board, move)
+                if see < 0:
+                    return 120_000 + see  # Losing captures searched AFTER quiet moves & killers
             return 1_000_000 + victim * 12 - attacker
         k1, k2 = self.killers[ply]
         if move.moveID == k1:
@@ -841,6 +934,8 @@ class MasterAI:
         if move.moveID == k2:
             return 800_000
         score = self.history.get((move.piece_moved, move.end_row, move.end_col), 0)
+        if self.neural is not None:
+            score += self.neural.move_policy_bonus(move) * 18
         if (move.start_row, move.start_col) in threat_squares:
             score += 9000  # prioritize moving threatened pieces or defending
         if (move.end_row, move.end_col) in threat_squares:
@@ -849,10 +944,10 @@ class MasterAI:
             score += 6500
         return score
 
-    def _orderMoves(self, moves, tt_move_id, ply, threat_squares=()):
+    def _orderMoves(self, moves, tt_move_id, ply, threat_squares=(), board=None):
         if len(moves) <= 1:
             return moves
-        scored = [(self._scoreMove(m, tt_move_id, ply, threat_squares), i, m) for i, m in enumerate(moves)]
+        scored = [(self._scoreMove(m, tt_move_id, ply, threat_squares, board), i, m) for i, m in enumerate(moves)]
         scored.sort(key=lambda x: x[0], reverse=True)
         return [x[2] for x in scored]
 
@@ -875,11 +970,11 @@ class MasterAI:
         turn_mult = 1 if gs.white_to_move else -1
         stand_pat = turn_mult * evaluate(gs, self.trainer)
         if stand_pat >= beta:
-            return beta
+            return stand_pat
         if stand_pat > alpha:
             alpha = stand_pat
 
-        if ply >= 24 or q_depth >= 5:
+        if ply >= 22 or q_depth >= 4:
             return alpha
 
         valid_moves = gs.getValidMoves()
@@ -896,21 +991,20 @@ class MasterAI:
         if not tactical:
             return alpha
 
-        tactical = self._orderMoves(tactical, None, min(ply, 63))
+        tactical = self._orderMoves(tactical, None, min(ply, 63), board=gs.board)
         for move in tactical:
-            if (
-                not gs.in_check
-                and not move.is_pawn_promotion
-                and stand_pat + MG_VALUES.get(move.piece_captured[1], 100) + 180 < alpha
-            ):
-                continue
+            if not gs.in_check and not move.is_pawn_promotion:
+                if stand_pat + MG_VALUES.get(move.piece_captured[1], 100) + 180 < alpha:
+                    continue
+                if move.is_capture and self._see_capture(gs.board, move) < -25:
+                    continue
             gs.makeMove(move)
             try:
                 score = -self._quiescence(gs, -beta, -alpha, ply + 1, q_depth + 1)
             finally:
                 gs.undoMove()
             if score >= beta:
-                return beta
+                return score
             if score > alpha:
                 alpha = score
         return alpha
@@ -945,7 +1039,7 @@ class MasterAI:
             return STALEMATE
 
         in_check = gs.in_check
-        if in_check and ply < 10:
+        if in_check and ply < 12:
             depth += 1
 
         if depth <= 0:
@@ -967,7 +1061,7 @@ class MasterAI:
                 gs.enpassant_possible = saved_ep
                 gs.zobrist_hash = saved_hash
             if null_score >= beta:
-                return beta
+                return null_score
 
         can_futility = False
         if depth == 1 and not in_check and abs(alpha) < CHECKMATE - 500:
@@ -975,7 +1069,7 @@ class MasterAI:
             if turn_mult * evaluate(gs, self.trainer) + 170 <= alpha:
                 can_futility = True
 
-        ordered = self._orderMoves(valid_moves, tt_move_id, min(ply, 63))
+        ordered = self._orderMoves(valid_moves, tt_move_id, min(ply, 63), board=gs.board)
         orig_alpha = alpha
         best_move_id = ordered[0].moveID
         best_score = -INF
@@ -1136,11 +1230,13 @@ class MasterAI:
             self.last_depth = 0
             return book_move
 
-        # Stage 2: Deep Iterative Deepening Search
+        # Stage 2: Deep Iterative Deepening Search (rage boosts search time slightly!)
         self.nodes = 0
         self.start_time = time.perf_counter()
-        self.stop_time = self.start_time + self.time_limit
-        soft_stop = self.start_time + self.time_limit * 0.66
+        rage_bonus = 0.45 if self.rage_level >= 2 else 0.0
+        eff_limit = self.time_limit + rage_bonus
+        self.stop_time = self.start_time + eff_limit
+        soft_stop = self.start_time + eff_limit * 0.68
 
         best_move = valid_moves[0]
         best_score_side = 0
@@ -1158,7 +1254,7 @@ class MasterAI:
             try:
                 tt_entry = self.tt.get(gs.zobrist_hash)
                 tt_move_id = tt_entry[3] if tt_entry is not None else best_move.moveID
-                ordered = self._orderMoves(valid_moves, tt_move_id, 0, threat_squares)
+                ordered = self._orderMoves(valid_moves, tt_move_id, 0, threat_squares, board=gs.board)
 
                 if depth >= 3 and abs(prev_score) < CHECKMATE - 500:
                     alpha = prev_score - 48
@@ -1174,18 +1270,22 @@ class MasterAI:
                     root_scores = []
 
                     for idx, move in enumerate(ordered):
+                        is_full = False
                         gs.makeMove(move)
                         try:
                             if idx == 0:
                                 score = -self._negamax(gs, depth - 1, -beta, -cur_alpha, 1, True)
+                                is_full = True
                             else:
                                 score = -self._negamax(gs, depth - 1, -cur_alpha - 1, -cur_alpha, 1, True)
-                                if cur_alpha < score < beta:
+                                if score > cur_alpha:
                                     score = -self._negamax(gs, depth - 1, -beta, -cur_alpha, 1, True)
+                                    is_full = True
                         finally:
                             gs.undoMove()
 
-                        root_scores.append((score, move))
+                        if is_full:
+                            root_scores.append((score, move))
                         if score > cur_best_score:
                             cur_best_score = score
                             cur_best_move = move
@@ -1211,18 +1311,103 @@ class MasterAI:
             except _SearchTimeout:
                 break
 
-        # Stage 3: Full Opponent-Reply Trap Selector among near-best moves
+        # Stage 3: Only break ties among truly equal best moves (<= 8 cp)
         if best_root_scores and abs(best_score_side) < CHECKMATE - 100 and time.perf_counter() < self.stop_time:
-            near_best = [(s, m) for s, m in best_root_scores if s >= best_score_side - 20]
+            near_best = [(s, m) for s, m in best_root_scores if s >= best_score_side - 8]
             if len(near_best) > 1:
                 near_best.sort(key=lambda x: x[0], reverse=True)
                 scored_traps = []
-                for s, m in near_best[:4]:
+                for s, m in near_best[:3]:
                     trap_b = self._computeTrapScore(gs, m, s)
-                    novelty = random.randint(0, 2)
-                    scored_traps.append((s + trap_b + novelty, s, m))
+                    scored_traps.append((s + min(8, trap_b // 3), s, m))
                 scored_traps.sort(key=lambda x: x[0], reverse=True)
                 best_move = scored_traps[0][2]
                 self.last_eval_cp = turn_mult * scored_traps[0][1]
 
         return best_move
+
+    def updateMoodAndReact(self, event_kind, gs, move=None, eval_before=0, eval_after=0, ai_is_white=False, was_predicted=False):
+        """
+        Generates AI emotion/rage updates and Ludo-King-style commentary + emoji.
+        Returns (emoji, text, accent_hex, is_rage) or None.
+        """
+        ai_mult = 1 if ai_is_white else -1
+        ai_eval = ai_mult * eval_after
+        ai_swing = ai_mult * (eval_after - eval_before)
+
+        def set_mood(level, label, comment):
+            self.rage_level = max(0, min(3, level))
+            self.mood_label = label
+            self.last_commentary = comment
+
+        if event_kind == "human_undo":
+            set_mood(min(3, self.rage_level + 1), "Annoyed", "Taking back moves?! Face my Neural Brain!")
+            return ("😤", "Undo?! Running from my trap!", "#FB923C", True)
+
+        if event_kind == "human_taunt":
+            set_mood(min(3, self.rage_level + 1), "RAGING" if self.rage_level >= 1 else "Fired Up", "Don't celebrate yet. Neural Core overclocked!")
+            return ("😡", "Laugh while you can! Watch this!", "#EF4444", True)
+
+        if event_kind == "human_move":
+            if gs.in_check or ai_swing <= -140 or (move and move.is_capture and move.piece_captured[1] in ("Q", "R")):
+                set_mood(min(3, self.rage_level + 2), "RAGING", "Impressive strike... Overclocking Neural Core!")
+                choices = [
+                    ("😡", "Whoa! Gloves are OFF now!", "#EF4444"),
+                    ("🤬", "You took that?! Payback incoming!", "#EF4444"),
+                    ("😤", "Neural Core OVERCLOCKING!", "#F97316"),
+                ]
+                em, msg, col = random.choice(choices)
+                return (em, msg, col, True)
+            if was_predicted and ai_eval >= 40:
+                set_mood(max(0, self.rage_level - 1), "Locked In", "I predicted that move before you clicked!")
+                return ("🧠", "Read you like an open book!", "#2EC4B6", False)
+            return None
+
+        if event_kind == "ai_move":
+            if abs(self.last_eval_cp) >= CHECKMATE - 200 or gs.checkmate:
+                set_mood(0, "Godmode", "Checkmate sequence locked. No escape!")
+                return ("💀", "Checkmate incoming! Nowhere to run!", "#E2B857", False)
+            if gs.in_check and ai_eval >= 100:
+                set_mood(max(0, self.rage_level - 1), "Predator", "Check! Trapped inside the neural net!")
+                return ("🔥", "Check! Caught in my neural net!", "#F97316", False)
+            if move and move.is_capture and move.piece_captured[1] in ("Q", "R"):
+                set_mood(0, "Dominant", "Material crushed! Clean tactical win.")
+                return ("👑", "Thank you for the free heavy piece!", "#E2B857", False)
+            if ai_swing >= 120 or ai_eval >= 220:
+                set_mood(max(0, self.rage_level - 1), "Dominant", "Position locked down! Every square is mine.")
+                choices = [
+                    ("😎", "Locked down! Try escaping that!", "#2EC4B6"),
+                    ("⚡", "Surgical tactical strike!", "#38BDF8"),
+                    ("🧠", "Neural Brain sees everything!", "#2EC4B6"),
+                ]
+                em, msg, col = random.choice(choices)
+                return (em, msg, col, False)
+            if self.rage_level >= 2:
+                set_mood(self.rage_level, "RAGING", "Full power Alpha-Beta counterattack!")
+                return ("😡", "Take THAT! Counterattack launched!", "#EF4444", True)
+        return None
+
+    def trainNeuralFromMatch(self, move_log, move_records, result_pgn):
+        """Replays the finished match to fine-tune the local NeuralGambitNet."""
+        if self.neural is None or not move_log:
+            return
+        import engine as _eng
+        sim = _eng.GameState()
+        features = []
+        targets = []
+        move_tuples = []
+        w_won = result_pgn == "1-0"
+        b_won = result_pgn == "0-1"
+
+        for idx, mv in enumerate(move_log):
+            if idx >= 4:
+                features.append(neural_brain.encode_dense_features(sim))
+                ev = move_records[idx]["eval_after"] if idx < len(move_records) else _classical_evaluate(sim, self.trainer)
+                targets.append(ev)
+            from_sq = (mv.start_row << 3) + mv.start_col
+            to_sq = (mv.end_row << 3) + mv.end_col
+            side_won = (w_won and mv.piece_moved[0] == "w") or (b_won and mv.piece_moved[0] == "b")
+            move_tuples.append((mv.piece_moved, from_sq, to_sq, side_won))
+            sim.makeMove(mv)
+
+        self.neural.learn_from_game(features, targets, move_tuples, result_pgn)
