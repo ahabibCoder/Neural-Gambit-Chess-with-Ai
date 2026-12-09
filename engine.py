@@ -733,25 +733,48 @@ class Move:
 
 
 def resolvePlayerMove(start_sq, end_sq, board, valid_moves):
-    """Matches a human move, supporting both standard (e1->g1/c1) and rook-click (e1->h1/a1) castling."""
+    """
+    Matches a human move, supporting all standard & intuitive castling gestures:
+      1. King -> 2 squares (e1->g1 / e1->c1)
+      2. King -> Rook (e1->h1 / e1->a1) or Queenside overshoot (e1->b1)
+      3. Rook -> King (h1->e1 / a1->e1)
+    """
     candidate = Move(start_sq, end_sq, board)
     for m in valid_moves:
         if m == candidate:
             return m
-    # Support Chess.com / Lichess style castling by clicking/dragging King onto Rook
+
     piece = board[start_sq[0]][start_sq[1]]
-    if piece[1] == "K" and start_sq[0] == end_sq[0]:
-        row = start_sq[0]
+    target = board[end_sq[0]][end_sq[1]]
+    row = start_sq[0]
+
+    # King clicked/dragged onto own Rook (or queenside b-file)
+    if piece != "--" and piece[1] == "K" and row == end_sq[0]:
         if end_sq[1] == 7:
             castle_cand = Move(start_sq, (row, start_sq[1] + 2), board)
             for m in valid_moves:
                 if m == castle_cand and m.is_castle_move:
                     return m
-        elif end_sq[1] == 0:
+        elif end_sq[1] in (0, 1):
             castle_cand = Move(start_sq, (row, start_sq[1] - 2), board)
             for m in valid_moves:
                 if m == castle_cand and m.is_castle_move:
                     return m
+
+    # Own Rook clicked/dragged onto own King
+    if piece != "--" and target != "--" and piece[1] == "R" and target[1] == "K" and piece[0] == target[0] and row == end_sq[0]:
+        king_col = end_sq[1]
+        if start_sq[1] == 7:
+            castle_cand = Move((row, king_col), (row, king_col + 2), board)
+            for m in valid_moves:
+                if m == castle_cand and m.is_castle_move:
+                    return m
+        elif start_sq[1] == 0:
+            castle_cand = Move((row, king_col), (row, king_col - 2), board)
+            for m in valid_moves:
+                if m == castle_cand and m.is_castle_move:
+                    return m
+
     return None
 
 

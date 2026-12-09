@@ -748,6 +748,11 @@ def drawHighlights(screen, gs, display_board, valid_moves, selected_sq, premove,
                         p.draw.circle(hint_surf, (226, 184, 87, 170), (BOX_SIZE // 2, BOX_SIZE // 2), max(10, BOX_SIZE // 5))
                         p.draw.circle(hint_surf, (226, 184, 87, 220), (BOX_SIZE // 2, BOX_SIZE // 2), BOX_SIZE // 2 - 6, width=3)
                         screen.blit(hint_surf, (tx, ty))
+                        c_lbl = getFont(11, bold=True).render("O-O-O" if move.end_col == 2 else "O-O", True, p.Color("#11161E"))
+                        pill = p.Rect(0, 0, c_lbl.get_width() + 8, 16)
+                        pill.center = (tx + BOX_SIZE // 2, ty + BOX_SIZE - 10)
+                        p.draw.rect(screen, ACCENT_GOLD, pill, border_radius=6)
+                        screen.blit(c_lbl, c_lbl.get_rect(center=pill.center))
                         rook_col = 7 if move.end_col == 6 else 0
                         rx, ry = boardToScreen(move.end_row, rook_col, flipped)
                         p.draw.rect(screen, ACCENT_GOLD, p.Rect(rx + 2, ry + 2, BOX_SIZE - 4, BOX_SIZE - 4), width=2, border_radius=6)
@@ -757,6 +762,19 @@ def drawHighlights(screen, gs, display_board, valid_moves, selected_sq, premove,
                     else:
                         p.draw.circle(hint_surf, (17, 22, 30, 90), (BOX_SIZE // 2, BOX_SIZE // 2), max(8, BOX_SIZE // 7))
                         screen.blit(hint_surf, (tx, ty))
+
+            # If player selected a Rook and castling on that side is legal, highlight the King!
+            if piece[1] == "R" and sc in (0, 7):
+                for move in valid_moves:
+                    if move.is_castle_move and move.start_row == sr:
+                        if (sc == 7 and move.end_col == 6) or (sc == 0 and move.end_col == 2):
+                            kx, ky = boardToScreen(move.start_row, move.start_col, flipped)
+                            p.draw.rect(screen, ACCENT_GOLD, p.Rect(kx + 2, ky + 2, BOX_SIZE - 4, BOX_SIZE - 4), width=3, border_radius=6)
+                            c_lbl = getFont(11, bold=True).render("O-O-O" if sc == 0 else "O-O", True, p.Color("#11161E"))
+                            pill = p.Rect(0, 0, c_lbl.get_width() + 8, 16)
+                            pill.center = (kx + BOX_SIZE // 2, ky + BOX_SIZE - 10)
+                            p.draw.rect(screen, ACCENT_GOLD, pill, border_radius=6)
+                            screen.blit(c_lbl, c_lbl.get_rect(center=pill.center))
 
     if is_live and hint_move is not None:
         drawArrow(
